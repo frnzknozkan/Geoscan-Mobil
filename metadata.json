@@ -1,0 +1,6 @@
+{
+  "name": "GeoScan Saha Analiz",
+  "description": "Tarımsal su, drenaj, uydu (Landsat/Sentinel-1/Sentinel-2), DEM, LiDAR, toprak ve saha gözlemi için test edilmiş CBS analiz çalışma alanı.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

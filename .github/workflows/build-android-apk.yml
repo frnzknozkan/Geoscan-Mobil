@@ -1,0 +1,129 @@
+name: Build GeoScan Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install web dependencies
+        run: npm install --legacy-peer-deps --no-audit --no-fund
+
+      - name: Build GeoScan web bundle (dist/)
+        run: npm run build
+
+      - name: Install Capacitor Android packages (APK build only)
+        run: npm install --legacy-peer-deps --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+
+      - name: Add Android platform
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+
+      - name: Inject native permissions & GeoScan Magnetometer bridge
+        run: |
+          mkdir -p android/app/src/main/java/com/geoscan/saha
+          cp android-native/MainActivity.java android/app/src/main/java/com/geoscan/saha/MainActivity.java
+
+          python3 - <<'PY'
+          import pathlib
+
+          manifest_path = pathlib.Path("android/app/src/main/AndroidManifest.xml")
+          text = manifest_path.read_text(encoding="utf-8")
+
+          extras = [
+              '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
+              '<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />',
+              '<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />',
+              '<uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />',
+              '<uses-feature android:name="android.hardware.sensor.compass" android:required="false" />',
+              '<uses-feature android:name="android.hardware.location.gps" android:required="false" />',
+          ]
+          insert_lines = [line for line in extras if line not in text]
+          if insert_lines:
+              anchor = "<application"
+              idx = text.find(anchor)
+              if idx == -1:
+                  raise RuntimeError("AndroidManifest.xml <application> tag not found")
+              block = "\n    ".join(insert_lines) + "\n\n    "
+              text = text[:idx] + block + text[idx:]
+              manifest_path.write_text(text, encoding="utf-8")
+          print("Manifest updated successfully.")
+          PY
+
+      - run: python3 -m pip install Pillow
+      - name: Apply GeoScan launcher icons
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          try:
+              from PIL import Image
+          except ImportError:
+              print("Pillow not installed; keeping default icons.")
+              raise SystemExit(0)
+
+          src = pathlib.Path("public/pwa-512x512.png")
+          if not src.exists():
+              print("public/pwa-512x512.png not found; skipping icon copy.")
+              raise SystemExit(0)
+
+          img = Image.open(src).convert("RGBA")
+          sizes = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
+          res_dir = pathlib.Path("android/app/src/main/res")
+          for folder, px in sizes.items():
+              target = res_dir / folder
+              target.mkdir(parents=True, exist_ok=True)
+              resized = img.resize((px, px), Image.LANCZOS)
+              resized.save(target / "ic_launcher.png")
+              resized.save(target / "ic_launcher_round.png")
+              resized.save(target / "ic_launcher_foreground.png")
+          print("Launcher icons generated.")
+          PY
+
+      - name: Sync Capacitor assets
+        run: npx cap sync android
+
+      - name: Build Debug APK with Gradle
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare APK artifact
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk GeoScan-Saha-Analiz.apk
+
+      - name: Upload GeoScan APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GeoScan-Saha-Analiz-APK
+          path: GeoScan-Saha-Analiz.apk
+          retention-days: 30
